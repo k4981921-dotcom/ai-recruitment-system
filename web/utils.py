@@ -3,6 +3,7 @@ AI Recruitment System — Backend Utilities
 Clean version: experience parsing, skill extraction, scoring, text extraction.
 """
 
+import os
 import re
 import io
 import json
@@ -40,7 +41,7 @@ logger = logging.getLogger(__name__)
 
 OLLAMA_URL    = "http://localhost:11434/api/generate"
 OLLAMA_MODEL  = "tinyllama"
-GROQ_API_KEY  = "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"
+GROQ_API_KEY  = os.getenv("GROK_API_KEY")
 GROQ_MODEL    = "llama-3.1-8b-instant"
 GROQ_URL      = "https://api.groq.com/openai/v1/chat/completions"
 _skills_cache = {}

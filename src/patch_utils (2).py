@@ -20,9 +20,9 @@ if start == -1 or end == -1:
 else:
     new_block = '''# ── Skill extraction (Groq API — fast cloud LLM) ─────────────────────────────
 _skills_cache: dict = {}
-GROQ_API_KEY = ""  # ← paste your Groq API key here
+GROQ_API_KEY = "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"  # ← paste your Groq API key here
 GROQ_MODEL   = "llama3-8b-8192"  # fast and accurate
-GROQ_URL     = "https://api.groq.com/openai/v1/chat/completions"
+GROQ_URL     = os.getenv("GROK_API_KEY")
 
 
 def _groq_available() -> bool:
