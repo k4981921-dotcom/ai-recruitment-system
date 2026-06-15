@@ -1,0 +1,703 @@
+﻿"""
+AI Recruitment System â€” Backend Utilities
+Supports: any experience level, extensible roles, folder/batch processing.
+"""
+
+import re
+import io
+import json
+import logging
+import datetime
+from pathlib import Path
+
+import numpy as np
+
+# â”€â”€ Optional heavy deps â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+try:
+    from sentence_transformers import SentenceTransformer
+    ST_OK = True
+except ImportError:
+    ST_OK = False
+
+try:
+    import pdfplumber
+    PDF_BACKEND = "pdfplumber"
+except ImportError:
+    try:
+        import fitz
+        PDF_BACKEND = "pymupdf"
+    except ImportError:
+        PDF_BACKEND = None
+
+try:
+    from docx import Document as DocxDocument
+    DOCX_OK = True
+except ImportError:
+    DOCX_OK = False
+
+try:
+    import requests as _requests
+    OLLAMA_OK = True
+except ImportError:
+    OLLAMA_OK = False
+
+logging.basicConfig(level=logging.INFO)
+logger = logging.getLogger(__name__)
+
+EMBED_MODEL_NAME = "all-MiniLM-L6-v2"
+OLLAMA_URL       = "http://localhost:11434/api/generate"
+OLLAMA_MODEL     = "phi3"
+
+# â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+# SKILL TAXONOMY  â€” add any skill here and it will be detected automatically
+# â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+SKILL_TAXONOMY = {
+    # Programming
+    "python":              ["python"],
+    "javascript":          ["javascript", r"\bjs\b", "node", "nodejs"],
+    "java":                [r"\bjava\b"],
+    "c++":                 ["c\\+\\+", "cpp"],
+    "c#":                  ["c#", "csharp"],
+    "r":                   [r"\br\b"],
+    "php":                 [r"\bphp\b"],
+    "scala":               ["scala"],
+    "go":                  [r"\bgo\b", "golang"],
+    "rust":                [r"\brust\b"],
+    # Databases  â† NEW
+    "sql":                 ["sql"],
+    "mysql":               ["mysql"],
+    "postgresql":          ["postgresql", "postgres"],
+    "oracle":              ["oracle database", "oracle db", r"\boracle\b"],
+    "sql server":          ["sql server", "mssql", "t-sql"],
+    "mongodb":             ["mongodb", "mongo"],
+    "redis":               ["redis"],
+    "cassandra":           ["cassandra"],
+    "elasticsearch":       ["elasticsearch", "elastic search"],
+    "sqlite":              ["sqlite"],
+    "pl/sql":              ["pl/sql", "plsql"],
+    "database design":     ["database design", "db design", "schema design", "erd"],
+    "database admin":      ["dba", "database administrator", "database administration"],
+    "data modeling":       ["data modeling", "data modelling", "dimensional modeling"],
+    "etl":                 ["etl", "data pipeline", "data integration"],
+    "data warehousing":    ["data warehouse", "data warehousing", "dwh", "snowflake", "redshift", "bigquery"],
+    "nosql":               ["nosql", "no-sql"],
+    "stored procedures":   ["stored procedure", "stored proc", "trigger", "function"],
+    "query optimization":  ["query optimization", "query tuning", "index", "execution plan"],
+    # ML / Data Science
+    "machine learning":    ["machine learning", r"\bml\b"],
+    "deep learning":       ["deep learning"],
+    "nlp":                 ["nlp", "natural language processing"],
+    "computer vision":     ["computer vision"],
+    "tensorflow":          ["tensorflow"],
+    "pytorch":             ["pytorch"],
+    "scikit-learn":        ["scikit-learn", "sklearn"],
+    "keras":               ["keras"],
+    "pandas":              ["pandas"],
+    "numpy":               ["numpy"],
+    "spark":               ["spark", "pyspark"],
+    # Cloud / DevOps
+    "aws":                 ["aws", "amazon web services"],
+    "azure":               ["azure", "microsoft azure"],
+    "gcp":                 ["gcp", "google cloud"],
+    "docker":              ["docker"],
+    "kubernetes":          ["kubernetes", "k8s"],
+    # BI / Analytics
+    "tableau":             ["tableau"],
+    "power bi":            ["power bi"],
+    "excel":               ["excel"],
+    "data analysis":       ["data analysis", "data analytics"],
+    "statistics":          ["statistics", "statistical"],
+    # Process / Soft
+    "communication":       ["communication"],
+    "leadership":          ["leadership"],
+    "agile":               ["agile", "scrum", "kanban"],
+    "git":                 ["git", "github", "gitlab"],
+}
+
+# â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+# ROLE TAXONOMY  â€” add any role here, detection is automatic
+# â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+ROLE_INDICATORS = {
+    "data scientist":        ["data scientist", "ml engineer", "machine learning engineer"],
+    "data analyst":          ["data analyst", "business analyst", "bi analyst"],
+    "software engineer":     ["software engineer", "software developer", "backend developer",
+                              "frontend developer", "full stack", "fullstack"],
+    "devops":                ["devops", "site reliability", "sre", "platform engineer"],
+    "data engineer":         ["data engineer", "etl developer", "pipeline engineer"],
+    # Database roles  â† NEW
+    "database administrator":["database administrator", "dba", "db admin"],
+    "database developer":    ["database developer", "sql developer", "pl/sql developer",
+                              "stored procedure", "db developer"],
+    "data warehouse":        ["data warehouse", "dwh engineer", "etl engineer",
+                              "bi engineer", "business intelligence engineer"],
+    # Fresh / Entry level  â† NEW
+    "fresh graduate":        ["fresh graduate", "recent graduate", "entry level",
+                              "junior developer", "intern", "trainee", "no experience"],
+    "manager":               ["manager", "director", "head of", "vp of"],
+    "general":               [],  # fallback
+}
+
+# â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+# EXPERIENCE LEVEL BANDS  â† NEW
+# The JD or UI sets the hiring_mode; scoring weights shift accordingly.
+# â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+HIRING_MODES = {
+    "experienced":  {"label": "Experienced Hire",   "min_exp": 3,  "exp_weight": 0.20, "skill_weight": 0.40, "sem_weight": 0.25, "role_weight": 0.15},
+    "mid":          {"label": "Mid-Level Hire",      "min_exp": 1,  "exp_weight": 0.15, "skill_weight": 0.42, "sem_weight": 0.28, "role_weight": 0.15},
+    "fresh":        {"label": "Fresh Graduate",      "min_exp": 0,  "exp_weight": 0.05, "skill_weight": 0.50, "sem_weight": 0.30, "role_weight": 0.15},
+}
+
+
+# â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•
+# 1. TEXT EXTRACTION
+# â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•
+
+def extract_text_from_pdf(file_bytes: bytes) -> str:
+    text = ""
+    if PDF_BACKEND == "pdfplumber":
+        try:
+            with pdfplumber.open(io.BytesIO(file_bytes)) as pdf:
+                text = "\n".join(p.extract_text(x_tolerance=2, y_tolerance=2) or "" for p in pdf.pages)
+        except Exception as e:
+            logger.warning(f"pdfplumber failed: {e}")
+    elif PDF_BACKEND == "pymupdf":
+        try:
+            doc = fitz.open(stream=file_bytes, filetype="pdf")
+            text = "\n".join(page.get_text() for page in doc)
+            doc.close()
+        except Exception as e:
+            logger.warning(f"PyMuPDF failed: {e}")
+    else:
+        logger.error("No PDF library installed. Run: pip install pdfplumber")
+    return _clean_text(text)
+
+
+def extract_text_from_docx(file_bytes: bytes) -> str:
+    if not DOCX_OK:
+        return ""
+    try:
+        doc = DocxDocument(io.BytesIO(file_bytes))
+        parts = [p.text.strip() for p in doc.paragraphs if p.text.strip()]
+        for table in doc.tables:
+            for row in table.rows:
+                for cell in row.cells:
+                    t = cell.text.strip()
+                    if t and t not in parts:
+                        parts.append(t)
+        return _clean_text("\n".join(parts))
+    except Exception as e:
+        logger.error(f"DOCX extraction failed: {e}")
+        return ""
+
+
+def extract_text(file_bytes: bytes, filename: str) -> str:
+    ext = Path(filename).suffix.lower()
+    if ext == ".pdf":
+        return extract_text_from_pdf(file_bytes)
+    elif ext in (".docx", ".doc"):
+        return extract_text_from_docx(file_bytes)
+    else:
+        return _clean_text(file_bytes.decode("utf-8", errors="ignore"))
+
+
+def extract_text_from_path(filepath: str) -> str:
+    """Read a file from disk by path â€” used for folder/batch processing."""
+    p = Path(filepath)
+    if not p.exists():
+        return ""
+    return extract_text(p.read_bytes(), p.name)
+
+
+def _clean_text(text: str) -> str:
+    text = re.sub(r'\x00', '', text)
+    text = re.sub(r'[ \t]{3,}', '  ', text)
+    text = re.sub(r'\n{4,}', '\n\n\n', text)
+    text = re.sub(r'[^\x20-\x7E\n]', ' ', text)
+    return text.strip()
+
+
+# â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•
+# 2. INFORMATION EXTRACTION
+# â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•
+
+def extract_candidate_name(text: str, filename: str = "") -> str:
+    lines = [l.strip() for l in text.splitlines() if l.strip()]
+    skip_words = {"resume", "cv", "curriculum", "vitae", "profile", "contact"}
+    for line in lines[:5]:
+        words = line.split()
+        if 2 <= len(words) <= 4 and not re.search(r'\d', line):
+            if not any(w.lower() in skip_words for w in words):
+                return line.title()
+    stem = Path(filename).stem if filename else "Unknown"
+    return re.sub(r'[_\-]', ' ', stem).title()
+
+
+def extract_experience_years(text: str) -> float:
+    tl = text.lower()
+
+    # Fresh graduate signals â†’ 0 immediately
+    fresh_signals = ["fresh graduate", "no work experience", "no professional experience",
+                     "recent graduate", "entry level", "0 years"]
+    if any(s in tl for s in fresh_signals):
+        return 0.0
+
+    hits = []
+
+    # Only explicit "X years of experience" patterns â€” no date inference
+    patterns = [
+        r'(\d+)\+?\s*years?\s+of\s+(?:professional\s+)?experience',
+        r'(\d+)\+?\s*years?\s+(?:in|of|working)',
+        r'experience\s*[:\-]?\s*(\d+)\+?\s*years?',
+        r'(\d+)\+?\s*yrs?\s+(?:of\s+)?experience',
+        r'(\d+)\+?\s*years?\s+experience',
+    ]
+    for pat in patterns:
+        for m in re.finditer(pat, tl):
+            val = int(m.group(1))
+            if 0 < val <= 40:
+                hits.append(val)
+
+    if not hits:
+        return 0.0
+
+    # Return the maximum explicitly stated value, not median
+    return float(max(hits))
+
+def extract_education_level(text: str) -> str:
+    """Detect highest education level â€” helps assess fresh graduates fairly."""
+    tl = text.lower()
+    if any(x in tl for x in ["phd", "ph.d", "doctorate", "doctoral"]):
+        return "phd"
+    if any(x in tl for x in ["master", "msc", "m.sc", "mba", "m.eng"]):
+        return "masters"
+    if any(x in tl for x in ["bachelor", "bsc", "b.sc", "b.eng", "bs ", "ba ", "undergraduate", "degree"]):
+        return "bachelors"
+    if any(x in tl for x in ["diploma", "associate", "hnd"]):
+        return "diploma"
+    return "unknown"
+
+
+def extract_skills(text: str) -> list:
+    tl = text.lower()
+    found = []
+    for skill, patterns in SKILL_TAXONOMY.items():
+        for pat in patterns:
+            if re.search(pat, tl):
+                found.append(skill)
+                break
+    return list(dict.fromkeys(found))
+
+
+def detect_role(text: str) -> str:
+    tl = text.lower()
+    for role, indicators in ROLE_INDICATORS.items():
+        if indicators and any(ind in tl for ind in indicators):
+            return role
+    return "general"
+
+
+def detect_hiring_mode(jd_text: str) -> str:
+    """
+    Auto-detect from JD whether this is a fresh, mid, or experienced hire.
+    Can be overridden by the user in the UI.
+    """
+    tl = jd_text.lower()
+    fresh_signals = ["fresh graduate", "no experience required", "entry level",
+                     "0 years", "recent graduate", "new graduate", "junior", "trainee"]
+    mid_signals   = ["1-3 years", "1 to 3 years", "2 years", "mid level", "mid-level"]
+    exp_signals   = ["3+ years", "5+ years", "senior", "experienced", "minimum 3"]
+
+    if any(s in tl for s in fresh_signals):
+        return "fresh"
+    if any(s in tl for s in exp_signals):
+        return "experienced"
+    if any(s in tl for s in mid_signals):
+        return "mid"
+    return "experienced"  # default
+
+
+def parse_job_description(jd_text: str, hiring_mode: str = "auto") -> dict:
+    """
+    Parse JD into structured requirements.
+    hiring_mode: "auto" | "fresh" | "mid" | "experienced"
+    """
+    skills     = extract_skills(jd_text)
+    experience = extract_experience_years(jd_text)
+    role       = detect_role(jd_text)
+    lines      = [l.strip() for l in jd_text.splitlines() if l.strip()]
+    title      = lines[0] if lines else "Unknown Position"
+
+    if hiring_mode == "auto":
+        hiring_mode = detect_hiring_mode(jd_text)
+
+    mode_cfg = HIRING_MODES.get(hiring_mode, HIRING_MODES["experienced"])
+
+    # If JD explicitly states 0 experience required, override min_exp
+    min_exp = 0.0 if hiring_mode == "fresh" else (experience if experience > 0 else mode_cfg["min_exp"])
+
+    return {
+        "title":           title,
+        "required_skills": skills,
+        "min_experience":  min_exp,
+        "preferred_role":  role,
+        "hiring_mode":     hiring_mode,
+        "mode_cfg":        mode_cfg,
+    }
+
+
+# â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•
+# 3. EMBEDDINGS
+# â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•
+
+_embed_model = None
+
+def _get_embed_model():
+    global _embed_model
+    if not ST_OK:
+        return None
+    if _embed_model is None:
+        try:
+            _embed_model = SentenceTransformer(EMBED_MODEL_NAME)
+        except Exception as e:
+            logger.warning(f"Could not load embedding model: {e}")
+    return _embed_model
+
+
+def semantic_similarity(text_a: str, text_b: str) -> float:
+    model = _get_embed_model()
+    if model is None:
+        return 0.5
+    try:
+        embs = model.encode([text_a[:1000], text_b[:1000]],
+                            show_progress_bar=False, normalize_embeddings=True)
+        return float(max(0.0, min(1.0, np.dot(embs[0], embs[1]))))
+    except Exception as e:
+        logger.warning(f"Embedding failed: {e}")
+        return 0.5
+
+
+# â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•
+# 4. SCORING ENGINE  â€” weights adapt to hiring mode
+# â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•
+
+def score_candidate(resume_text: str, jd: dict) -> dict:
+    """
+    Adaptive scoring:
+    - Fresh hire mode  â†’ experience barely matters, skills + semantic dominate
+    - Mid-level mode   â†’ balanced
+    - Experienced mode â†’ experience counts more
+    """
+    req_skills     = set(jd.get("required_skills", []))
+    min_exp        = jd.get("min_experience", 2.0)
+    preferred_role = jd.get("preferred_role", "general")
+    mode_cfg       = jd.get("mode_cfg", HIRING_MODES["experienced"])
+
+    resume_skills  = set(extract_skills(resume_text))
+    exp_years      = extract_experience_years(resume_text)
+    detected_role  = detect_role(resume_text)
+    education      = extract_education_level(resume_text)
+
+    # â”€â”€ Skill score â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+    if req_skills:
+        matched   = req_skills & resume_skills
+        skill_pct = len(matched) / len(req_skills)
+    else:
+        matched   = resume_skills
+        skill_pct = 0.5
+    skill_score = skill_pct * 100
+
+    # â”€â”€ Experience score â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+    hiring_mode = jd.get("hiring_mode", "experienced")
+
+    if hiring_mode == "fresh":
+        # For fresh hires: experience score is replaced by education bonus
+        edu_bonus = {"phd": 100, "masters": 85, "bachelors": 75, "diploma": 60, "unknown": 50}
+        exp_score = edu_bonus.get(education, 50)
+    elif exp_years == 0:
+        # Candidate has no experience but role isn't fresh â€” give partial credit
+        exp_score = 25
+    elif exp_years >= min_exp:
+        exp_score = min(100, 80 + (exp_years - min_exp) * 4)
+    else:
+        exp_score = (exp_years / min_exp) * 70
+
+    # â”€â”€ Role score â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+    if detected_role == preferred_role:
+        role_score = 100
+    elif preferred_role == "general" or detected_role == "general":
+        role_score = 60
+    else:
+        role_score = 30
+
+    # â”€â”€ Semantic score â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+    jd_context = " ".join(req_skills) + " " + jd.get("title", "")
+    sem_score  = semantic_similarity(resume_text, jd_context) * 100
+
+    # â”€â”€ Weighted total using mode-specific weights â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+    sw = mode_cfg["skill_weight"]
+    ew = mode_cfg["exp_weight"]
+    semw = mode_cfg["sem_weight"]
+    rw = mode_cfg["role_weight"]
+
+    total = round(max(0.0, min(100.0,
+        sw   * skill_score +
+        semw * sem_score   +
+        ew   * exp_score   +
+        rw   * role_score
+    )), 1)
+
+    if total >= 72:
+        recommendation = "Hire"
+    elif total >= 50:
+        recommendation = "Consider"
+    else:
+        recommendation = "Reject"
+
+    return {
+        "score":            total,
+        "recommendation":   recommendation,
+        "skills_matched":   sorted(matched),
+        "skills_missing":   sorted(req_skills - resume_skills),
+        "experience_years": exp_years,
+        "education_level":  education,
+        "detected_role":    detected_role,
+        "hiring_mode":      hiring_mode,
+        "breakdown": {
+            "skill_score":      round(skill_score, 1),
+            "semantic_score":   round(sem_score, 1),
+            "experience_score": round(exp_score, 1),
+            "role_score":       round(role_score, 1),
+        },
+    }
+
+
+# â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•
+# 5. LLM REASONING
+# â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•
+
+def _build_prompt(name: str, score_data: dict, jd: dict) -> str:
+    matched = ", ".join(score_data["skills_matched"]) or "none detected"
+    missing = ", ".join(score_data["skills_missing"]) or "none"
+    mode    = score_data.get("hiring_mode", "experienced")
+    edu     = score_data.get("education_level", "unknown")
+    exp_str = (f"Fresh graduate ({edu} level)" if mode == "fresh"
+               else f"{score_data['experience_years']} years")
+    return f"""You are a senior technical recruiter. Return ONLY valid JSON â€” no markdown.
+
+Candidate: {name}
+Applied for: {jd.get('title', 'the role')}
+Hiring mode: {mode}
+Match score: {score_data['score']}/100
+Recommendation: {score_data['recommendation']}
+Skills matched: {matched}
+Skills missing: {missing}
+Experience: {exp_str} (required: {jd.get('min_experience', 0)}+)
+Detected role: {score_data['detected_role']}
+
+Return exactly this JSON:
+{{
+  "strengths": ["strength 1", "strength 2", "strength 3"],
+  "weaknesses": ["weakness 1", "weakness 2"],
+  "interview_questions": ["question 1", "question 2", "question 3"],
+  "summary": "2-3 sentence professional assessment"
+}}"""
+
+
+def get_llm_reasoning(name: str, score_data: dict, jd: dict) -> dict:
+    if not OLLAMA_OK:
+        return _fallback_reasoning(name, score_data, jd)
+    import requests
+    try:
+        resp = requests.post(
+            OLLAMA_URL,
+            json={"model": OLLAMA_MODEL, "prompt": _build_prompt(name, score_data, jd),
+                  "stream": False, "format": "json"},
+            timeout=60,
+        )
+        resp.raise_for_status()
+        raw    = re.sub(r"```json|```", "", resp.json().get("response", "")).strip()
+        parsed = json.loads(raw)
+        for key in ("strengths", "weaknesses", "interview_questions", "summary"):
+            if key not in parsed:
+                raise ValueError(f"Missing key: {key}")
+        return parsed
+    except Exception as e:
+        logger.warning(f"LLM call failed ({e}) â€” using rule-based fallback.")
+        return _fallback_reasoning(name, score_data, jd)
+
+
+def _fallback_reasoning(name: str, score_data: dict, jd: dict) -> dict:
+    matched  = score_data["skills_matched"]
+    missing  = score_data["skills_missing"]
+    exp      = score_data["experience_years"]
+    min_exp  = jd.get("min_experience", 2)
+    title    = jd.get("title", "this role")
+    score    = score_data["score"]
+    rec      = score_data["recommendation"]
+    mode     = score_data.get("hiring_mode", "experienced")
+    edu      = score_data.get("education_level", "unknown")
+
+    strengths, weaknesses, questions = [], [], []
+
+    if matched:
+        strengths.append(f"Demonstrates knowledge of {', '.join(matched[:3])}")
+    if mode == "fresh":
+        if edu in ("bachelors", "masters", "phd"):
+            strengths.append(f"Holds a {edu.title()} degree â€” strong academic foundation")
+        strengths.append("Entry-level candidate with potential for growth")
+        if missing:
+            weaknesses.append(f"Has not yet worked with: {', '.join(missing[:3])} â€” trainable")
+        else:
+            weaknesses.append("No professional experience yet â€” will need onboarding support")
+    else:
+        if exp >= min_exp:
+            strengths.append(f"Meets experience requirement with {exp:.0f} years")
+        elif exp > 0:
+            weaknesses.append(f"Only {exp:.0f} years of experience vs {min_exp:.0f} required")
+        if missing:
+            weaknesses.append(f"Missing key skills: {', '.join(missing[:3])}")
+
+    if score >= 70:
+        strengths.append("Strong overall alignment with the job requirements")
+    if not matched:
+        weaknesses.append("Limited evidence of required technical skills in resume")
+
+    if matched:
+        questions.append(f"Tell us about a project where you used {matched[0]}.")
+    if missing:
+        questions.append(f"How familiar are you with {missing[0]} and how would you learn it?")
+    if mode == "fresh":
+        questions.append("Describe a challenging academic or personal project and what you learned.")
+    questions.append(f"Why are you interested in the {title} position?")
+
+    fit     = "strong" if score >= 72 else "moderate" if score >= 50 else "limited"
+    outcome = ("Recommended for hire." if rec == "Hire"
+               else "Worth interviewing with reservations." if rec == "Consider"
+               else "Does not meet minimum requirements at this time.")
+    exp_desc = f"fresh graduate ({edu})" if mode == "fresh" else f"{exp:.0f} years of experience"
+
+    return {
+        "strengths":           strengths or ["Profile reviewed"],
+        "weaknesses":          weaknesses or ["No significant gaps identified"],
+        "interview_questions": questions,
+        "summary": (
+            f"{name} is a {exp_desc} showing a {fit} fit for {title} "
+            f"with a match score of {score}/100. {outcome}"
+        ),
+    }
+
+
+# â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•
+# 6. MAIN PIPELINE
+# â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•
+
+def process_resume(file_bytes: bytes, filename: str, jd_text: str,
+                   hiring_mode: str = "auto") -> dict:
+    """Process a single resume given as bytes."""
+    if not file_bytes:
+        return _error_result(filename, "Empty file received")
+
+    text = extract_text(file_bytes, filename)
+    if len(text.strip()) < 50:
+        return _error_result(filename, "Could not extract meaningful text â€” check the file is readable")
+
+    jd         = parse_job_description(jd_text, hiring_mode=hiring_mode)
+    name       = extract_candidate_name(text, filename)
+    score_data = score_candidate(text, jd)
+    reasoning  = get_llm_reasoning(name, score_data, jd)
+
+    return {
+        "name":                name,
+        "filename":            filename,
+        "score":               score_data["score"],
+        "recommendation":      score_data["recommendation"],
+        "skills_matched":      score_data["skills_matched"],
+        "skills_missing":      score_data["skills_missing"],
+        "experience_years":    score_data["experience_years"],
+        "education_level":     score_data["education_level"],
+        "detected_role":       score_data["detected_role"],
+        "hiring_mode":         score_data["hiring_mode"],
+        "score_breakdown":     score_data["breakdown"],
+        "strengths":           reasoning["strengths"],
+        "weaknesses":          reasoning["weaknesses"],
+        "interview_questions": reasoning["interview_questions"],
+        "summary":             reasoning["summary"],
+        "raw_text_preview":    text[:500],
+        "error":               None,
+    }
+
+
+def process_resume_from_path(filepath: str, jd_text: str,
+                              hiring_mode: str = "auto") -> dict:
+    """
+    Process a single resume from a file path on disk.
+    Used for folder/batch processing.
+    """
+    p = Path(filepath)
+    if not p.exists():
+        return _error_result(filepath, f"File not found: {filepath}")
+    return process_resume(p.read_bytes(), p.name, jd_text, hiring_mode)
+
+
+def process_folder(folder_path: str, jd_text: str,
+                   hiring_mode: str = "auto") -> list:
+    """
+    Scan a folder for all PDF/DOCX files and process each one.
+    Returns a list of result dicts sorted by score descending.
+    Used by the UI's folder-watch feature and the batch tab.
+    """
+    folder = Path(folder_path)
+    if not folder.exists() or not folder.is_dir():
+        return []
+
+    files = list(folder.glob("*.pdf")) + list(folder.glob("*.docx")) + list(folder.glob("*.doc"))
+    results = []
+    for f in files:
+        try:
+            result = process_resume_from_path(str(f), jd_text, hiring_mode)
+        except Exception as e:
+            result = _error_result(str(f), str(e))
+        results.append(result)
+
+    return sorted(results, key=lambda x: x["score"], reverse=True)
+
+
+def _error_result(filename: str, message: str) -> dict:
+    return {
+        "name":                Path(filename).stem,
+        "filename":            filename,
+        "score":               0,
+        "recommendation":      "Reject",
+        "skills_matched":      [],
+        "skills_missing":      [],
+        "experience_years":    0,
+        "education_level":     "unknown",
+        "detected_role":       "unknown",
+        "hiring_mode":         "unknown",
+        "score_breakdown":     {},
+        "strengths":           [],
+        "weaknesses":          [message],
+        "interview_questions": [],
+        "summary":             f"Processing failed: {message}",
+        "raw_text_preview":    "",
+        "error":               message,
+    }
+
+
+# â”€â”€ Backwards compatibility â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+def extract_experience(text: str) -> int:
+    return int(extract_experience_years(text))
+
+def has_ml_skills(text: str) -> bool:
+    ml = {"machine learning", "deep learning", "nlp", "computer vision", "tensorflow", "pytorch", "scikit-learn"}
+    return bool(ml & set(extract_skills(text)))
+
+def run_pipeline(resumes: list, job_description: str) -> list:
+    results = []
+    for item in resumes:
+        raw = item.get("text", "")
+        fb  = raw.encode() if isinstance(raw, str) else raw
+        r   = process_resume(fb, item.get("name", "unknown.txt"), job_description)
+        results.append({"name": r["name"], "score": r["score"],
+                        "llm": {"recommendation": r["recommendation"], "reasoning": r["summary"]}})
+    return results

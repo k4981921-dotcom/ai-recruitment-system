@@ -1,0 +1,21 @@
+# AI Recruitment System — Dependencies
+streamlit>=1.32.0
+pandas>=2.0.0
+numpy>=1.24.0
+
+# PDF/DOCX parsing
+pdfplumber>=0.10.0
+pymupdf>=1.23.0
+python-docx>=1.0.0
+
+# Vector store
+chromadb>=0.4.0
+
+# Embeddings
+sentence-transformers>=2.6.0
+
+# HTTP (for Ollama)
+requests>=2.31.0
+
+# Charts
+plotly>=5.18.0
