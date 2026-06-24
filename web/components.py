@@ -1,6 +1,6 @@
 ﻿import streamlit as st
 import pandas as pd
-from vectorstore.store import get_total_count, clear_collection
+from src.vectorstore.store import get_total_count, clear_collection
 from web.uploader import index_uploaded_files, index_folder
 from agents.hr_chat_agent import stream_hr_answer, analyze_cv_details
 
